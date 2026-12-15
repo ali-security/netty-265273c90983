@@ -30,8 +30,6 @@ import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -100,10 +98,17 @@ class HttpPostStandardRequestDecoderDiskTest {
         factory.assertAllReleased();
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = { DECODE_CHUNK_SIZE - 3, DECODE_CHUNK_SIZE - 2, DECODE_CHUNK_SIZE - 1, DECODE_CHUNK_SIZE,
-            DECODE_CHUNK_SIZE + 1 })
-    void escapeAtDecodeChunkBoundary(int prefixLength) throws IOException {
+    // junit-jupiter-params is not on this version's test classpath, so the upstream
+    // @ParameterizedTest/@ValueSource cases are iterated explicitly.
+    @Test
+    void escapeAtDecodeChunkBoundary() throws IOException {
+        for (int prefixLength : new int[] { DECODE_CHUNK_SIZE - 3, DECODE_CHUNK_SIZE - 2, DECODE_CHUNK_SIZE - 1,
+                DECODE_CHUNK_SIZE, DECODE_CHUNK_SIZE + 1 }) {
+            escapeAtDecodeChunkBoundary(prefixLength);
+        }
+    }
+
+    private void escapeAtDecodeChunkBoundary(int prefixLength) throws IOException {
         byte[] prefix = new byte[prefixLength];
         Arrays.fill(prefix, (byte) 'x');
         byte[] body = concat(ascii("a="), prefix, ascii("%41%4a+%2B"));
@@ -136,7 +141,7 @@ class HttpPostStandardRequestDecoderDiskTest {
 
                     // in-memory path
                     HttpPostStandardRequestDecoder memory =
-                            new HttpPostStandardRequestDecoder(new DefaultHttpDataFactory(false), request);
+                            new HttpPostStandardRequestDecoder(new TrackingMemoryFactory(), request);
                     try {
                         ErrorDataDecoderException e = offer(memory, body);
                         assertNotNull(e);
@@ -439,7 +444,7 @@ class HttpPostStandardRequestDecoderDiskTest {
 
     private void compareWithMemory(byte[] body, HttpDataFactory diskFactory, int chunkSize) throws IOException {
         HttpPostStandardRequestDecoder memory =
-                new HttpPostStandardRequestDecoder(new DefaultHttpDataFactory(false), request);
+                new HttpPostStandardRequestDecoder(new TrackingMemoryFactory(), request);
         HttpPostStandardRequestDecoder disk = new HttpPostStandardRequestDecoder(diskFactory, request);
         try {
             for (int i = 0; i < body.length; i += chunkSize) {
@@ -590,6 +595,37 @@ class HttpPostStandardRequestDecoderDiskTest {
     /**
      * Factory that creates disk attributes which fail if their whole content is loaded onto the heap.
      */
+    /**
+     * In-memory factory that also releases its attributes when the request is cleaned up. On this version
+     * {@code DefaultHttpDataFactory(false)} does not track {@link MemoryAttribute}s, so
+     * {@link InterfaceHttpPostRequestDecoder#destroy()} would not release them.
+     */
+    private static final class TrackingMemoryFactory extends DefaultHttpDataFactory {
+        private final List<HttpData> created = new ArrayList<HttpData>();
+
+        TrackingMemoryFactory() {
+            super(false);
+        }
+
+        @Override
+        public Attribute createAttribute(HttpRequest request, String name) {
+            Attribute attribute = super.createAttribute(request, name);
+            created.add(attribute);
+            return attribute;
+        }
+
+        @Override
+        public void cleanRequestHttpData(HttpRequest request) {
+            super.cleanRequestHttpData(request);
+            for (HttpData data : created) {
+                if (data.refCnt() > 0) {
+                    data.release();
+                }
+            }
+            created.clear();
+        }
+    }
+
     private static final class NoMaterializeFactory extends DefaultHttpDataFactory {
         private final List<HttpData> created = new ArrayList<HttpData>();
         private final List<HttpData> toClean = new ArrayList<HttpData>();
